@@ -6,6 +6,22 @@ let morphContours = [];
 let animationMode = 'auto';
 let autoModeButton;
 let interactiveModeButton;
+let penModeButton;
+
+// Pen gesture mode state
+let penVideoElement = null;
+let penHandsModel = null;
+let penCameraInstance = null;
+let penModeActive = false;
+let penCursorX = -1;
+let penCursorY = -1;
+let penHandVisible = false;
+let penIsPinching = false;
+let penPinchPrevState = false;
+let penPlacedPoints = [];
+let penSegmentProgresses = [];
+let penPinchLastTime = -1000;
+const PEN_PINCH_COOLDOWN_MS = 800;
 
 const primaryText = '同济大学';
 const secondaryText = '建国120周年';
@@ -31,6 +47,8 @@ function draw() {
         drawAutoAnimation();
     } else if (animationMode === 'interactive') {
         drawInteractiveMode();
+    } else if (animationMode === 'pen') {
+        drawPenMode();
     }
 }
 
@@ -157,7 +175,7 @@ function rebuildMorphContours() {
 
 function createModeButtons() {
     const buttonY = 20;
-    const buttonSpacing = 160;
+    const buttonSpacing = 155;
     const buttonX = width / 2 - buttonSpacing;
 
     autoModeButton = createButton('Auto Animation');
@@ -166,6 +184,7 @@ function createModeButtons() {
     autoModeButton.style('font-size', '14px');
     autoModeButton.style('cursor', 'pointer');
     autoModeButton.mousePressed(() => {
+        stopPenCamera();
         animationMode = 'auto';
         updateButtonStyles();
     });
@@ -176,25 +195,37 @@ function createModeButtons() {
     interactiveModeButton.style('font-size', '14px');
     interactiveModeButton.style('cursor', 'pointer');
     interactiveModeButton.mousePressed(() => {
+        stopPenCamera();
         animationMode = 'interactive';
         updateButtonStyles();
+    });
+
+    penModeButton = createButton('Pen Tool');
+    penModeButton.position(buttonX + buttonSpacing * 2, buttonY);
+    penModeButton.style('padding', '8px 16px');
+    penModeButton.style('font-size', '14px');
+    penModeButton.style('cursor', 'pointer');
+    penModeButton.mousePressed(() => {
+        animationMode = 'pen';
+        updateButtonStyles();
+        startPenCamera();
     });
 
     updateButtonStyles();
 }
 
 function updateButtonStyles() {
-    if (animationMode === 'auto') {
-        autoModeButton.style('background-color', '#4CAF50');
-        autoModeButton.style('color', 'white');
-        interactiveModeButton.style('background-color', '#ccc');
-        interactiveModeButton.style('color', '#333');
-    } else {
-        autoModeButton.style('background-color', '#ccc');
-        autoModeButton.style('color', '#333');
-        interactiveModeButton.style('background-color', '#4CAF50');
-        interactiveModeButton.style('color', 'white');
-    }
+    const active = '#4CAF50';
+    const inactive = '#ccc';
+    const activeText = 'white';
+    const inactiveText = '#333';
+
+    autoModeButton.style('background-color', animationMode === 'auto' ? active : inactive);
+    autoModeButton.style('color', animationMode === 'auto' ? activeText : inactiveText);
+    interactiveModeButton.style('background-color', animationMode === 'interactive' ? active : inactive);
+    interactiveModeButton.style('color', animationMode === 'interactive' ? activeText : inactiveText);
+    penModeButton.style('background-color', animationMode === 'pen' ? active : inactive);
+    penModeButton.style('color', animationMode === 'pen' ? activeText : inactiveText);
 }
 
 function buildTextContours(textValue) {
@@ -818,13 +849,395 @@ function drawFallbackMessage() {
     text('Font failed to load.', width / 2, height / 2);
 }
 
+// ─── PEN TOOL MODE ───────────────────────────────────────────────────────────
+
+function startPenCamera() {
+    if (penModeActive) return;
+    penModeActive = true;
+    penPlacedPoints = [];
+    penSegmentProgresses = [];
+    penHandVisible = false;
+    penIsPinching = false;
+    penPinchPrevState = false;
+
+    penVideoElement = document.createElement('video');
+    penVideoElement.style.cssText = 'position:fixed;top:-300px;left:-300px;width:1px;height:1px;';
+    document.body.appendChild(penVideoElement);
+
+    if (typeof Hands === 'undefined') {
+        console.warn('MediaPipe Hands not loaded — check CDN scripts in index.html');
+        return;
+    }
+
+    penHandsModel = new Hands({
+        locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+    });
+
+    penHandsModel.setOptions({
+        maxNumHands: 1,
+        modelComplexity: 1,
+        minDetectionConfidence: 0.7,
+        minTrackingConfidence: 0.5
+    });
+
+    penHandsModel.onResults(onHandResults);
+
+    if (typeof Camera === 'undefined') {
+        console.warn('MediaPipe Camera utils not loaded — check CDN scripts in index.html');
+        return;
+    }
+
+    penCameraInstance = new Camera(penVideoElement, {
+        onFrame: async () => {
+            if (penHandsModel && penModeActive) {
+                await penHandsModel.send({ image: penVideoElement });
+            }
+        },
+        width: 640,
+        height: 480
+    });
+
+    penCameraInstance.start();
+}
+
+function stopPenCamera() {
+    if (!penModeActive) return;
+    penModeActive = false;
+
+    if (penCameraInstance) {
+        try { penCameraInstance.stop(); } catch (e) {}
+        penCameraInstance = null;
+    }
+
+    if (penHandsModel) {
+        try { penHandsModel.close(); } catch (e) {}
+        penHandsModel = null;
+    }
+
+    if (penVideoElement) {
+        penVideoElement.remove();
+        penVideoElement = null;
+    }
+
+    penHandVisible = false;
+}
+
+function onHandResults(results) {
+    penHandVisible = false;
+    penIsPinching = false;
+
+    if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) {
+        return;
+    }
+
+    const lm = results.multiHandLandmarks[0];
+
+    // Index fingertip = landmark 8, mirrored on x axis (selfie view)
+    penCursorX = (1 - lm[8].x) * width;
+    penCursorY = lm[8].y * height;
+    penHandVisible = true;
+
+    // Pinch = thumb tip (4) close to index tip (8)
+    const tx = (1 - lm[4].x) * width;
+    const ty = lm[4].y * height;
+    const dx = tx - penCursorX;
+    const dy = ty - penCursorY;
+    penIsPinching = Math.sqrt(dx * dx + dy * dy) < 40;
+}
+
+function drawPenMode() {
+    // Animate segment draw-on progresses
+    for (let i = 0; i < penSegmentProgresses.length; i++) {
+        if (penSegmentProgresses[i] < 1) {
+            penSegmentProgresses[i] = Math.min(1, penSegmentProgresses[i] + 0.045);
+        }
+    }
+
+    // Detect pinch rising edge with cooldown
+    const now = millis();
+    if (penIsPinching && !penPinchPrevState && penHandVisible &&
+        (now - penPinchLastTime) > PEN_PINCH_COOLDOWN_MS) {
+        placePenPoint(penCursorX, penCursorY);
+        penPinchLastTime = now;
+    }
+    penPinchPrevState = penIsPinching;
+
+    // Camera preview
+    drawPenCameraPreview();
+
+    // Placed path
+    drawPenPath();
+
+    // Dashed preview line from last point to cursor
+    if (penHandVisible && penPlacedPoints.length > 0) {
+        drawPenPreviewLine();
+    }
+
+    // Anchor point dots
+    drawPenAnchors();
+
+    // Pen-tool cursor
+    if (penHandVisible) {
+        drawPenCursor(penCursorX, penCursorY, penIsPinching);
+    } else {
+        push();
+        fill(0, 120);
+        noStroke();
+        textAlign(CENTER, CENTER);
+        textSize(15);
+        text('✋  Raise your hand — point your index finger toward the camera', width / 2, height / 2);
+        pop();
+    }
+
+    // Status bar
+    push();
+    noStroke();
+    fill(0, 130);
+    textAlign(CENTER);
+    textSize(11);
+    if (penHandVisible) {
+        const hint = penIsPinching
+            ? 'Pinching — release to place point'
+            : `${penPlacedPoints.length} point(s) — Pinch index + thumb to place  |  Space / C to clear`;
+        text(hint, width / 2, height - 20);
+    } else {
+        text('Camera active — Show your hand to start drawing', width / 2, height - 20);
+    }
+    pop();
+}
+
+function placePenPoint(x, y) {
+    penPlacedPoints.push({ x, y });
+    if (penPlacedPoints.length >= 2) {
+        penSegmentProgresses.push(0);
+    }
+}
+
+function drawPenPath() {
+    if (penPlacedPoints.length < 2) return;
+
+    for (let i = 0; i < penPlacedPoints.length - 1; i++) {
+        const prog = i < penSegmentProgresses.length ? penSegmentProgresses[i] : 1;
+        if (prog <= 0) continue;
+
+        const { cp1, cp2 } = getPenCatmullRomCP(penPlacedPoints, i);
+        drawPenBezierAnimated(penPlacedPoints[i], cp1, cp2, penPlacedPoints[i + 1], prog);
+    }
+}
+
+function getPenCatmullRomCP(pts, i) {
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(pts.length - 1, i + 2)];
+
+    return {
+        cp1: { x: p1.x + (p2.x - p0.x) / 6, y: p1.y + (p2.y - p0.y) / 6 },
+        cp2: { x: p2.x - (p3.x - p1.x) / 6, y: p2.y - (p3.y - p1.y) / 6 }
+    };
+}
+
+function drawPenBezierAnimated(p0, cp1, cp2, p3, progress) {
+    const ctx = drawingContext;
+    ctx.save();
+    ctx.beginPath();
+    ctx.strokeStyle = '#111';
+    ctx.lineWidth = 1.8;
+    ctx.lineCap = 'round';
+
+    const steps = Math.max(3, Math.ceil(progress * 60));
+    ctx.moveTo(p0.x, p0.y);
+
+    for (let s = 1; s <= steps; s++) {
+        const t = (s / steps) * progress;
+        const inv = 1 - t;
+        ctx.lineTo(
+            inv*inv*inv*p0.x + 3*inv*inv*t*cp1.x + 3*inv*t*t*cp2.x + t*t*t*p3.x,
+            inv*inv*inv*p0.y + 3*inv*inv*t*cp1.y + 3*inv*t*t*cp2.y + t*t*t*p3.y
+        );
+    }
+
+    ctx.stroke();
+    ctx.restore();
+
+    // Control handles fade in once segment is nearly drawn
+    if (progress > 0.85) {
+        const alpha = Math.floor(map(progress, 0.85, 1, 0, 55));
+        push();
+        stroke(0, alpha);
+        strokeWeight(0.8);
+        line(p0.x, p0.y, cp1.x, cp1.y);
+        line(p3.x, p3.y, cp2.x, cp2.y);
+        noFill();
+        stroke(0, alpha);
+        circle(cp1.x, cp1.y, 5);
+        circle(cp2.x, cp2.y, 5);
+        pop();
+    }
+}
+
+function drawPenPreviewLine() {
+    const last = penPlacedPoints[penPlacedPoints.length - 1];
+    const ex = penCursorX;
+    const ey = penCursorY;
+    const totalLen = Math.sqrt((ex - last.x) ** 2 + (ey - last.y) ** 2);
+    if (totalLen < 2) return;
+
+    const dashLen = 8;
+    const gapLen = 6;
+    const period = dashLen + gapLen;
+    const ux = (ex - last.x) / totalLen;
+    const uy = (ey - last.y) / totalLen;
+    const count = Math.floor(totalLen / period);
+
+    push();
+    stroke(0, 110);
+    strokeWeight(1);
+
+    for (let d = 0; d < count; d++) {
+        const t0 = d * period;
+        const t1 = t0 + dashLen;
+        line(last.x + ux * t0, last.y + uy * t0, last.x + ux * t1, last.y + uy * t1);
+    }
+
+    // Hollow circle at potential next point
+    noFill();
+    stroke(0, 130);
+    strokeWeight(1);
+    circle(ex, ey, 16);
+    pop();
+}
+
+function drawPenAnchors() {
+    for (const pt of penPlacedPoints) {
+        push();
+        fill(255);
+        stroke(0);
+        strokeWeight(1.5);
+        circle(pt.x, pt.y, 10);
+        noStroke();
+        fill(0);
+        circle(pt.x, pt.y, 3);
+        pop();
+    }
+}
+
+function drawPenCursor(x, y, pinching) {
+    push();
+    translate(x, y);
+
+    // White shadow for legibility
+    stroke(255, 180);
+    strokeWeight(3);
+    line(0, 0, -18, -18);
+    fill(255, 180);
+    noStroke();
+    triangle(0, 0, -7, -2, -2, -7);
+
+    // Pen shaft
+    stroke(0);
+    strokeWeight(1.5);
+    line(0, 0, -18, -18);
+
+    // Nib
+    fill(20);
+    noStroke();
+    triangle(0, 0, -7, -2, -2, -7);
+
+    // Handle cap
+    push();
+    translate(-21, -21);
+    rotate(-PI / 4);
+    fill(210);
+    stroke(0);
+    strokeWeight(1);
+    rectMode(CENTER);
+    rect(0, 0, 8, 11, 2);
+    pop();
+
+    // Pinch indicator (green dot with +)
+    if (pinching) {
+        noStroke();
+        fill(40, 200, 90);
+        circle(10, -10, 14);
+        fill(255);
+        textAlign(CENTER, CENTER);
+        textSize(9);
+        noStroke();
+        text('+', 10, -10);
+    }
+
+    pop();
+}
+
+function drawPenCameraPreview() {
+    if (!penVideoElement || penVideoElement.readyState < 2) return;
+
+    const vw = 160;
+    const vh = 120;
+    const vx = width - vw - 12;
+    const vy = 52;
+
+    const ctx = drawingContext;
+    ctx.save();
+
+    // Clip to rectangle
+    ctx.beginPath();
+    ctx.rect(vx, vy, vw, vh);
+    ctx.clip();
+
+    // Draw video mirrored
+    ctx.translate(vx + vw, vy);
+    ctx.scale(-1, 1);
+    ctx.drawImage(penVideoElement, 0, 0, vw, vh);
+
+    ctx.restore();
+
+    // Border
+    ctx.save();
+    ctx.strokeStyle = penIsPinching ? '#00c853' : 'rgba(0,0,0,0.35)';
+    ctx.lineWidth = penIsPinching ? 2.5 : 1;
+    ctx.strokeRect(vx, vy, vw, vh);
+    ctx.restore();
+
+    // Fingertip dot on preview (mirrored x maps naturally)
+    if (penHandVisible) {
+        push();
+        noStroke();
+        fill(255, 60, 60, 200);
+        const dotX = vx + (penCursorX / width) * vw;
+        const dotY = vy + (penCursorY / height) * vh;
+        circle(dotX, dotY, 8);
+        pop();
+    }
+
+    // Label
+    push();
+    fill(0, 150);
+    noStroke();
+    textAlign(LEFT);
+    textSize(9);
+    text('camera', vx + 4, vy + vh - 4);
+    pop();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+
 function windowResized() {
     resizeCanvas(windowWidth, windowHeight);
     rebuildMorphContours();
 
     const buttonY = 20;
-    const buttonSpacing = 160;
+    const buttonSpacing = 155;
     const buttonX = width / 2 - buttonSpacing;
     autoModeButton.position(buttonX, buttonY);
     interactiveModeButton.position(buttonX + buttonSpacing, buttonY);
+    penModeButton.position(buttonX + buttonSpacing * 2, buttonY);
+}
+
+function keyPressed() {
+    if (animationMode === 'pen' && (key === ' ' || key === 'c' || key === 'C')) {
+        penPlacedPoints = [];
+        penSegmentProgresses = [];
+    }
 }
