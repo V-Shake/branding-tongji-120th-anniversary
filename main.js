@@ -3,6 +3,10 @@ let primaryContours = [];
 let secondaryContours = [];
 let morphContours = [];
 
+let animationMode = 'auto';
+let autoModeButton;
+let interactiveModeButton;
+
 const primaryText = '同济大学';
 const secondaryText = '建国120周年';
 const holdDuration = 5000;
@@ -17,10 +21,24 @@ function setup() {
     createCanvas(windowWidth, windowHeight);
     frameRate(60);
     rebuildMorphContours();
+    createModeButtons();
 }
 
 function draw() {
     background(255);
+
+    if (animationMode === 'auto') {
+        drawAutoAnimation();
+    } else if (animationMode === 'interactive') {
+        drawInteractiveMode();
+    }
+}
+
+function drawAutoAnimation() {
+    if (font && !font.font) {
+        drawFallbackMessage();
+        return;
+    }
 
     if (primaryContours.length === 0 || secondaryContours.length === 0) {
         drawFallbackMessage();
@@ -35,6 +53,92 @@ function draw() {
     drawPathPoints(currentContours);
 }
 
+function drawInteractiveMode() {
+    if (primaryContours.length === 0 || secondaryContours.length === 0) {
+        drawFallbackMessage();
+        return;
+    }
+
+    const influenceRadius = 150;
+    const deformStrength = 25;
+    const lineSpacing = height * 0.3;
+    const primaryY = height / 2 - lineSpacing / 2;
+    const secondaryY = primaryY + lineSpacing;
+
+    const deformedPrimaryContours = deformContoursByMouse(primaryContours, primaryY, influenceRadius, deformStrength);
+    const deformedSecondaryContours = deformContoursByMouse(secondaryContours, secondaryY, influenceRadius, deformStrength);
+
+    drawGlyphOutline(deformedPrimaryContours.map(c => c.segments));
+    drawGlyphOutline(deformedSecondaryContours.map(c => c.segments));
+    drawHandles(deformedPrimaryContours.map(c => c.segments));
+    drawHandles(deformedSecondaryContours.map(c => c.segments));
+    drawPathPoints(deformedPrimaryContours.map(c => c.segments));
+    drawPathPoints(deformedSecondaryContours.map(c => c.segments));
+
+    push();
+    fill(0, 150);
+    textAlign(CENTER);
+    textSize(12);
+    text('Interactive Mode: Move mouse to deform', width / 2, height - 20);
+    pop();
+}
+
+function deformContoursByMouse(contours, baselineY, influenceRadius, deformStrength) {
+    const originalCentroidY = contours.length > 0 && contours[0].centroid ? contours[0].centroid.y : height / 2;
+    const yOffset = baselineY - originalCentroidY;
+
+    return contours.map((contour) => {
+        const offsetSegments = contour.segments.map((segment) => ({
+            ...segment,
+            anchor: { x: segment.anchor.x, y: segment.anchor.y + yOffset },
+            c1: segment.c1 ? { x: segment.c1.x, y: segment.c1.y + yOffset } : segment.c1,
+            c2: segment.c2 ? { x: segment.c2.x, y: segment.c2.y + yOffset } : segment.c2,
+            q: segment.q ? { x: segment.q.x, y: segment.q.y + yOffset } : segment.q,
+            end: { x: segment.end.x, y: segment.end.y + yOffset }
+        }));
+
+        const deformedSegments = offsetSegments.map((segment) => {
+            const distToMouse = calculateMouseInfluence({
+                x: (segment.anchor.x + segment.end.x) / 2,
+                y: (segment.anchor.y + segment.end.y) / 2
+            }, influenceRadius);
+
+            const influence = max(0, 1 - distToMouse / influenceRadius);
+            const displacement = influence * deformStrength;
+
+            return {
+                type: segment.type || 'C',
+                anchor: addDisplacementToPoint(segment.anchor, displacement),
+                c1: segment.c1 ? addDisplacementToPoint(segment.c1, displacement) : segment.c1,
+                c2: segment.c2 ? addDisplacementToPoint(segment.c2, displacement) : segment.c2,
+                q: segment.q ? addDisplacementToPoint(segment.q, displacement) : segment.q,
+                end: addDisplacementToPoint(segment.end, displacement)
+            };
+        });
+
+        const points = getContourPolyline(deformedSegments);
+        return {
+            segments: deformedSegments,
+            centroid: getContourCentroid(points),
+            area: signedArea(points)
+        };
+    });
+}
+
+function calculateMouseInfluence(point, influenceRadius) {
+    const dx = point.x - mouseX;
+    const dy = point.y - mouseY;
+    return sqrt(dx * dx + dy * dy);
+}
+
+function addDisplacementToPoint(point, displacement) {
+    const angle = atan2(mouseY - point.y, mouseX - point.x);
+    return {
+        x: point.x + cos(angle) * displacement,
+        y: point.y + sin(angle) * displacement
+    };
+}
+
 function rebuildMorphContours() {
     if (!font || !font.font) {
         primaryContours = [];
@@ -47,6 +151,50 @@ function rebuildMorphContours() {
     secondaryContours = buildTextContours(secondaryText);
 
     morphContours = matchContourSets(primaryContours, secondaryContours);
+}
+
+
+
+function createModeButtons() {
+    const buttonY = 20;
+    const buttonSpacing = 160;
+    const buttonX = width / 2 - buttonSpacing;
+
+    autoModeButton = createButton('Auto Animation');
+    autoModeButton.position(buttonX, buttonY);
+    autoModeButton.style('padding', '8px 16px');
+    autoModeButton.style('font-size', '14px');
+    autoModeButton.style('cursor', 'pointer');
+    autoModeButton.mousePressed(() => {
+        animationMode = 'auto';
+        updateButtonStyles();
+    });
+
+    interactiveModeButton = createButton('Interactive');
+    interactiveModeButton.position(buttonX + buttonSpacing, buttonY);
+    interactiveModeButton.style('padding', '8px 16px');
+    interactiveModeButton.style('font-size', '14px');
+    interactiveModeButton.style('cursor', 'pointer');
+    interactiveModeButton.mousePressed(() => {
+        animationMode = 'interactive';
+        updateButtonStyles();
+    });
+
+    updateButtonStyles();
+}
+
+function updateButtonStyles() {
+    if (animationMode === 'auto') {
+        autoModeButton.style('background-color', '#4CAF50');
+        autoModeButton.style('color', 'white');
+        interactiveModeButton.style('background-color', '#ccc');
+        interactiveModeButton.style('color', '#333');
+    } else {
+        autoModeButton.style('background-color', '#ccc');
+        autoModeButton.style('color', '#333');
+        interactiveModeButton.style('background-color', '#4CAF50');
+        interactiveModeButton.style('color', 'white');
+    }
 }
 
 function buildTextContours(textValue) {
@@ -673,4 +821,10 @@ function drawFallbackMessage() {
 function windowResized() {
     resizeCanvas(windowWidth, windowHeight);
     rebuildMorphContours();
+
+    const buttonY = 20;
+    const buttonSpacing = 160;
+    const buttonX = width / 2 - buttonSpacing;
+    autoModeButton.position(buttonX, buttonY);
+    interactiveModeButton.position(buttonX + buttonSpacing, buttonY);
 }
