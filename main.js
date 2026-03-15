@@ -24,7 +24,7 @@ let penPinchLastTime = -1000;
 const PEN_PINCH_COOLDOWN_MS = 800;
 
 const primaryText = '同济大学';
-const secondaryText = '建国120周年';
+const secondaryText = '建校120周年';
 const holdDuration = 5000;
 const morphDuration = 1800;
 const cubicSubdivisionSteps = 12;
@@ -49,6 +49,7 @@ function draw() {
         drawInteractiveMode();
     } else if (animationMode === 'pen') {
         drawPenMode();
+        
     }
 }
 
