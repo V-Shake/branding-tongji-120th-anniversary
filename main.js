@@ -28,6 +28,45 @@ const secondaryText = '建校120周年';
 const holdDuration = 5000;
 const morphDuration = 1800;
 const cubicSubdivisionSteps = 12;
+const tongjiHistoricalEvents = [
+    '1907 德文医学堂',
+    '1912 同济德文医工学堂',
+    '1917 4月 同济医工学校',
+    '1923 4月 同济大学',
+    '1927 8月 国立同济大学',
+    '1937 9月 迁浙江金华',
+    '1937 11月 迁江西赣州、吉安',
+    '1938 7月 迁广西贺县八步镇',
+    '1938 冬 迁云南昆明',
+    '1940 10月 迁四川宜宾李庄',
+    '1946 4月 迁回上海',
+    '1949 5月27日 上海解放，6月25日市军管会接管同济大学',
+    '1949 9月 文学院和法学院并入复旦大学',
+    '1949 10月 新中国成立后，为高教部直属院校',
+    '1951 理学院生物系并入华东师范大学',
+    '1951 医学院迁往湖北武汉，现为武汉同济医科大学',
+    '1951 工学院测量系迁往湖北武汉，现为武汉测绘科技大学',
+    '1952 工学院机械系、电机系、造船系并入上海交通大学',
+    '1952 上海交大、复旦、圣约翰等11所高校的土建系、科、组并入',
+    '1954 恢复研究生教育',
+    '1954 由高教部划归城建部和建工部双重领导',
+    '1958 改由建工部领导',
+    '1960 6月 被列为建工部重点高校',
+    '1960 10月 被列为高教部重点工科院校',
+    '1966 重新划归高教部领导',
+    '1979 经国务院同意，恢复对德联系，成为中德科技、文化交流的窗口',
+    '1995 10月 国家教委和上海市人民政府正式宣布共建同济大学',
+    '1996 7月 原上海建材工业学院和上海城建学院并入',
+    '2000 4月 原上海铁道大学与同济大学合并',
+    '2002 列入"985工程"重点建设高校',
+    '2003 上海航空工业学校划归同济大学管理',
+    '2004 列为中组部直管高校',
+    '2007 建校100周年',
+    '2010 教育部与上海市继续共建',
+    '2017 入选“双一流”建设A类高校',
+    '2022 入选第二轮“双一流”建设高校',
+    '2027 同济大学建校120周年'
+];
 
 function preload() {
     font = loadFont('./assets/NotoSansCJKsc-Regular.otf');
@@ -1110,7 +1149,8 @@ function drawPenPreviewLine() {
 }
 
 function drawPenAnchors() {
-    for (const pt of penPlacedPoints) {
+    for (let index = 0; index < penPlacedPoints.length; index += 1) {
+        const pt = penPlacedPoints[index];
         push();
         fill(255);
         stroke(0);
@@ -1120,7 +1160,49 @@ function drawPenAnchors() {
         fill(0);
         circle(pt.x, pt.y, 3);
         pop();
+
+        const eventText = getHistoricalEventByPointIndex(index);
+        if (eventText) {
+            drawAnchorEventLabel(pt, index, eventText);
+        }
     }
+}
+
+function getHistoricalEventByPointIndex(index) {
+    if (index < 0 || index >= tongjiHistoricalEvents.length) {
+        return '';
+    }
+
+    return tongjiHistoricalEvents[index];
+}
+
+function drawAnchorEventLabel(point, index, eventText) {
+    push();
+    textAlign(LEFT, CENTER);
+    textSize(12);
+
+    const label = `${index + 1}. ${eventText}`;
+    const paddingX = 8;
+    const labelHeight = 24;
+    const labelWidth = textWidth(label) + paddingX * 2;
+    const preferredX = point.x + 14;
+    const preferredY = point.y - 20;
+    const boxX = constrain(preferredX, 10, width - labelWidth - 10);
+    const boxY = constrain(preferredY, 10, height - labelHeight - 10);
+
+    stroke(0, 80);
+    strokeWeight(1);
+    line(point.x, point.y, boxX, boxY + labelHeight / 2);
+
+    fill(255, 242);
+    stroke(0, 70);
+    strokeWeight(1);
+    rect(boxX, boxY, labelWidth, labelHeight, 6);
+
+    noStroke();
+    fill(0);
+    text(label, boxX + paddingX, boxY + labelHeight / 2 + 0.5);
+    pop();
 }
 
 function drawPenCursor(x, y, pinching) {
